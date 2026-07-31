@@ -21,6 +21,7 @@ ASSET_BASE = "https://storage.sekai.best/sekai-jp-assets"
 
 EXCLUDED_RARITIES = {"rarity_1", "rarity_2"}
 TRAINABLE_RARITIES = {"rarity_3", "rarity_4"}
+ONLY_AFTER_TRAINING_ASSETS = {"res021_no054"}
 INVALID_PATH_CHARS = re.compile(r'[/\\:*?"<>|]')
 
 
@@ -85,6 +86,8 @@ def build_tasks(cards, character_map, out_dir, limit):
         variants = ["normal"]
         if card.get("cardRarityType") in TRAINABLE_RARITIES:
             variants.append("after_training")
+        if card.get("assetbundleName") in ONLY_AFTER_TRAINING_ASSETS:
+            variants = ["after_training"]
         for variant in variants:
             file_path = resolve_filename(out_dir, character_name, card_title, card["id"], variant, seen_prefixes)
             tasks.append((file_path, card["id"], card["assetbundleName"], variant))
@@ -94,7 +97,6 @@ def build_tasks(cards, character_map, out_dir, limit):
 def process_task(task):
     file_path, _card_id, assetbundle_name, variant = task
     if file_path.exists():
-        print(f"[SKIP] {file_path}")
         return "skipped"
     url = f"{ASSET_BASE}/character/member/{assetbundle_name}/card_{variant}.png"
     try:
