@@ -2,7 +2,7 @@
 """Download Project Sekai card images (normal + after-training) to a local folder.
 
 Standalone, stdlib-only. Usage:
-    python3 scripts/downloadCards.py [OUTPUT_DIR] [--concurrency N]
+    python3 pjskCardsDownloader.py [OUTPUT_DIR] [-c N] [--limit N]
 """
 
 import argparse
