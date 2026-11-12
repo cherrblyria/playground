@@ -82,7 +82,7 @@ def resolve_filename(
     if key in seen_prefixes and seen_prefixes[key] != card_id:
         suffix = f"{card_title}_{card_id}"
     seen_prefixes[key] = card_id
-    return out_dir / character_name / f"{suffix}_{variant}.png"
+    return out_dir / character_name / f"{suffix}_{variant}.webp"
 
 
 def build_tasks(cards, character_map, out_dir, limit):
@@ -119,7 +119,7 @@ def process_task(task):
     file_path, _card_id, assetbundle_name, variant = task
     if file_path.exists():
         return "skipped"
-    url = f"{ASSET_BASE}/character/member/{assetbundle_name}/card_{variant}.png"
+    url = f"{ASSET_BASE}/character/member/{assetbundle_name}/card_{variant}.webp"
     try:
         data = fetch_bytes(url)
         if data is None:
