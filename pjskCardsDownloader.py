@@ -75,17 +75,23 @@ def build_character_map(characters):
 
 
 def resolve_filename(
-    out_dir, character_name, card_title, card_id, variant, seen_prefixes
+    out_dir,
+    character_name,
+    card_title,
+    card_id,
+    variant,
+    seen_prefixes,
+    extension,
 ):
     key = f"{character_name}:{card_title}"
     suffix = card_title
     if key in seen_prefixes and seen_prefixes[key] != card_id:
         suffix = f"{card_title}_{card_id}"
     seen_prefixes[key] = card_id
-    return out_dir / character_name / f"{suffix}_{variant}.webp"
+    return out_dir / character_name / f"{suffix}_{variant}.{extension}"
 
 
-def build_tasks(cards, character_map, out_dir, limit):
+def build_tasks(cards, character_map, out_dir, limit, extension):
     tasks = []
     seen_prefixes = {}
     count = 0
@@ -109,7 +115,13 @@ def build_tasks(cards, character_map, out_dir, limit):
             variants = ["after_training"]
         for variant in variants:
             file_path = resolve_filename(
-                out_dir, character_name, card_title, card["id"], variant, seen_prefixes
+                out_dir,
+                character_name,
+                card_title,
+                card["id"],
+                variant,
+                seen_prefixes,
+                extension,
             )
             tasks.append((file_path, card["id"], card["assetbundleName"], variant))
     return tasks
@@ -119,7 +131,9 @@ def process_task(task):
     file_path, _card_id, assetbundle_name, variant = task
     if file_path.exists():
         return "skipped"
-    url = f"{ASSET_BASE}/character/member/{assetbundle_name}/card_{variant}.webp"
+
+    extension = file_path.suffix.lstrip(".")
+    url = f"{ASSET_BASE}/character/member/{assetbundle_name}/card_{variant}.{extension}"
     try:
         data = fetch_bytes(url)
         if data is None:
@@ -153,6 +167,12 @@ def main():
     parser.add_argument(
         "--limit", type=int, default=0, help="stop after this many cards (for testing)"
     )
+    parser.add_argument(
+        "-p",
+        "--png",
+        action="store_true",
+        help="download PNG instead of WebP (default: WebP)",
+    )
     args = parser.parse_args()
 
     print("Fetching data from sekai master DB...")
@@ -162,8 +182,10 @@ def main():
         print(f"Failed to fetch data: {e}", file=sys.stderr)
         sys.exit(1)
 
+    extension = "png" if args.png else "webp"
+
     character_map = build_character_map(characters)
-    tasks = build_tasks(cards, character_map, args.output_dir, args.limit)
+    tasks = build_tasks(cards, character_map, args.output_dir, args.limit, extension)
 
     print(
         f"Total cards: {len(cards)}, after excluding 1*/2*: {sum(1 for c in cards if c['cardRarityType'] not in EXCLUDED_RARITIES)}\n"
