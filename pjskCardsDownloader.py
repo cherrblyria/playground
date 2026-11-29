@@ -4,10 +4,14 @@
 Standalone, stdlib-only. Usage:
     python3 pjskCardsDownloader.py [OUTPUT_DIR] [-c N] [--limit N] [-p]
                                    [-r RARITY ...] [-ch CHARACTER ...]
-                                   [--include-spoilers]
+                                   [--include-spoilers] [--dry-run]
+                                   [--list-characters [CHARACTER ...]]
+                                   [--list-units]
 
 Rarity values: 1 2 3 4 birthday all (default: 3 4 birthday)
 Characters: name, ID, full name, unit, or all (default: all)
+`--dry-run` previews tasks without writing files. `--list-characters` and
+`--list-units` print discovery tables and exit without downloading.
 """
 
 import argparse
@@ -225,6 +229,119 @@ def format_characters(wanted, character_map):
         if char_id in wanted
     ]
     return ", ".join(names) if names else "none"
+
+
+def _aliases_for_character(char_id, aliases, character_map, limit=5):
+    """Return a short, unambiguous alias preview for one character."""
+    display_key = _normalize_character_token(character_map.get(char_id, ""))
+    candidates = [
+        key
+        for key, ids in aliases.items()
+        if ids == {char_id} and key != display_key and not key.isdigit()
+    ]
+    candidates.sort(key=lambda key: (not key.isascii(), len(key), key))
+    shown = candidates[:limit]
+    if len(candidates) > limit:
+        shown.append("...")
+    return ", ".join(shown) or "-"
+
+
+def print_character_list(characters, character_map, wanted=None, aliases=None):
+    """Print a discovery table of character IDs, names, units and aliases."""
+    if aliases is None:
+        aliases, _ = build_character_index(characters)
+    entries = [
+        c for c in characters if wanted is None or c.get("id") in wanted
+    ]
+    entries.sort(key=lambda c: c.get("id", 0))
+
+    log(f"Characters ({len(entries)})")
+    log(f"{'ID':<4} {'Name':<22.22} {'Unit':<16.16} Aliases")
+    log("-" * 78)
+    for character in entries:
+        char_id = character["id"]
+        name = character_map.get(char_id, f"Unknown_{char_id}")
+        unit = character.get("unit") or "-"
+        alias_text = _aliases_for_character(char_id, aliases, character_map)
+        log(f"{char_id:<4} {name:<22.22} {unit:<16.16} {alias_text}")
+    log("")
+
+
+def print_unit_list(characters, character_map):
+    """Print units, their CLI aliases and their current members."""
+    _, units = build_character_index(characters)
+    aliases_by_unit = {}
+    for alias, unit in UNIT_ALIASES.items():
+        aliases_by_unit.setdefault(unit, []).append(alias)
+
+    log(f"Units ({len(units)})")
+    for unit in sorted(units):
+        char_ids = sorted(units[unit])
+        members = ", ".join(
+            character_map.get(char_id, f"Unknown_{char_id}")
+            for char_id in char_ids
+        )
+        aliases = ", ".join(sorted(aliases_by_unit.get(unit, []))) or "-"
+        log(f"\n{unit} ({len(char_ids)} members)")
+        log(f"  aliases: {aliases}")
+        log(f"  members: {members}")
+    log("")
+
+
+def is_existing_asset(path):
+    """True when a non-empty local asset already exists."""
+    try:
+        return path.exists() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def print_dry_run(tasks, out_dir):
+    """Print the planned task list without creating files or directories."""
+    statuses = [(task, is_existing_asset(task.path)) for task in tasks]
+    new_tasks = [task for task, exists in statuses if not exists]
+    existing_tasks = [task for task, exists in statuses if exists]
+
+    log("Dry run — no files will be downloaded or created.")
+    log(
+        f"Planned tasks: {len(tasks)} "
+        f"({len(new_tasks)} would download, {len(existing_tasks)} already exist)"
+    )
+
+    if not tasks:
+        log("Nothing to do with the current filters.\n")
+        return Counter()
+
+    log("")
+    for task, exists in statuses:
+        try:
+            shown = task.path.relative_to(out_dir)
+        except ValueError:
+            shown = task.path
+        status = "EXISTS" if exists else "NEW"
+        log(f"  [{status}] {shown}")
+
+    new_dirs = {
+        task.path.parent for task in new_tasks if not task.path.parent.exists()
+    }
+    by_character = Counter(task.path.parent.name for task in new_tasks)
+    by_variant = Counter(task.variant for task in new_tasks)
+
+    log("")
+    log(f"Directories that would be created: {len(new_dirs)}")
+    log("Would download by character:")
+    for name, count in sorted(by_character.items()):
+        log(f"  {name}: {count}")
+    log(
+        "Would download by variant: "
+        + ", ".join(
+            f"{variant}: {count}" for variant, count in sorted(by_variant.items())
+        )
+    )
+    log("")
+    return Counter(
+        {"downloaded": len(new_tasks), "skipped": len(existing_tasks)}
+    )
 
 
 class FetchError(Exception):
@@ -464,7 +581,7 @@ def build_tasks(
 
 def process_task(task, client):
     path = task.path
-    if path.exists() and path.stat().st_size > 0:
+    if is_existing_asset(path):
         return "skipped"
 
     url = (
@@ -543,6 +660,22 @@ def main():
         action="store_true",
         help="also try cards with a future release date (usually 404)",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="show what would be downloaded without creating files or directories",
+    )
+    parser.add_argument(
+        "--list-characters",
+        nargs="*",
+        metavar="CHARACTER",
+        help="list known characters, optionally filtered by name/ID/unit",
+    )
+    parser.add_argument(
+        "--list-units",
+        action="store_true",
+        help="list units, their aliases and their members",
+    )
     args = parser.parse_args()
     if args.concurrency < 1:
         parser.error("--concurrency must be at least 1")
@@ -564,6 +697,22 @@ def main():
 
         extension = "png" if args.png else "webp"
         character_map = build_character_map(characters)
+
+        if args.list_characters is not None:
+            try:
+                listed_characters = (
+                    parse_characters(args.list_characters, characters, character_map)
+                    if args.list_characters
+                    else None
+                )
+            except ValueError as e:
+                parser.error(f"invalid --list-characters: {e}")
+            print_character_list(characters, character_map, listed_characters)
+        if args.list_units:
+            print_unit_list(characters, character_map)
+        if args.list_characters is not None or args.list_units:
+            return
+
         try:
             wanted_characters = parse_characters(
                 args.character, characters, character_map
@@ -596,12 +745,30 @@ def main():
             else sum(1 for c in selected_cards if is_spoiler(c, now_ms))
         )
         downloadable = len(selected_cards) - spoilers
+        downloadable_cards = [
+            c
+            for c in selected_cards
+            if args.include_spoilers or not is_spoiler(c, now_ms)
+        ]
+        rarity_counts = Counter(
+            RARITY_LABELS.get(c.get("cardRarityType"), "?")
+            for c in downloadable_cards
+        )
+        rarity_breakdown = ", ".join(
+            f"{label}: {count}"
+            for label, count in sorted(rarity_counts.items())
+        ) or "none"
         log(
             f"Total cards: {len(cards)}, rarities: {format_rarities(wanted_rarities)}, "
             f"characters: {format_characters(wanted_characters, character_map)}, "
             f"excluded by rarity/character: {excluded}, "
-            f"future-release skipped: {spoilers}, downloadable: {downloadable}\n"
+            f"future-release skipped: {spoilers}, downloadable: {downloadable} "
+            f"({rarity_breakdown})\n"
         )
+
+        if args.dry_run:
+            print_dry_run(tasks, args.output_dir)
+            return
 
         for directory in {task.path.parent for task in tasks}:
             directory.mkdir(parents=True, exist_ok=True)

@@ -41,6 +41,14 @@ python3 pjskCardsDownloader.py ./cards -ch "hinomori shiho"
 
 # Try a small batch, including unreleased cards
 python3 pjskCardsDownloader.py ./cards --limit 10 --include-spoilers
+
+# Preview a filtered run without downloading anything
+python3 pjskCardsDownloader.py ./cards -r 4 -ch ln --dry-run
+
+# Discover characters, IDs, aliases and units
+python3 pjskCardsDownloader.py --list-characters
+python3 pjskCardsDownloader.py --list-characters miku piapro
+python3 pjskCardsDownloader.py --list-units
 ```
 
 | Option | Description |
@@ -52,8 +60,13 @@ python3 pjskCardsDownloader.py ./cards --limit 10 --include-spoilers
 | `-r`, `--rarity RARITY ...` | Rarities to download: `1 2 3 4 birthday all`. Aliases like `3*`, `bday`, and comma-separated values (`3,4`) are accepted (default: `3 4 birthday`) |
 | `-ch`, `--character CHARACTER ...` | Characters to download: numeric ID, given/surname, full name, unit, or `all`. Comma-separated values and aliases like `ln`, `mmj`, `vbs`, `wxs`, `n25`, `piapro` are accepted (default: `all`) |
 | `--include-spoilers` | Also attempt cards with a future release date (usually 404) |
+| `--dry-run` | Show the tasks a run would perform; no files or directories are created |
+| `--list-characters [CHARACTER ...]` | Print character IDs, names, units and aliases; accepts the same filters as `-ch` |
+| `--list-units` | Print unit keys, CLI aliases and current members |
 
 Characters are selected by exact token; a shared surname such as `hinomori` is rejected with suggestions — use a full name (`"hinomori shiho"`, or `hinomori_shiho`) or an ID (`4`) instead. Japanese names and rubies also work. Unit tokens expand to the unit's members using the live master data.
+
+`--dry-run`, `--list-characters` and `--list-units` still fetch card/character metadata, but they never download images or write to the output directory. Use them to verify a filter before running a real download.
 
 Re-run the script later to pick up cards whose assets were not uploaded yet.
 

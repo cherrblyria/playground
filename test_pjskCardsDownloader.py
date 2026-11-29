@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for the downloader's selection and filtering logic."""
 
+import contextlib
+import io
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -187,6 +190,81 @@ class FilterTests(unittest.TestCase):
             "Hatsune Miku, Kagamine Rin",
         )
         self.assertEqual(dl.format_characters(set(), CHARACTER_MAP), "none")
+
+
+class CaptureOutputMixin:
+    def capture(self, func, *args, **kwargs):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            result = func(*args, **kwargs)
+        return buffer.getvalue(), result
+
+
+class ListOutputTests(CaptureOutputMixin, unittest.TestCase):
+    def test_list_characters(self):
+        output, _ = self.capture(dl.print_character_list, CHARACTERS, CHARACTER_MAP)
+        self.assertIn("Characters (7)", output)
+        self.assertIn("Hatsune Miku", output)
+        self.assertIn("piapro", output)
+        self.assertIn("shiho", output)
+        self.assertIn("しほ", output)
+
+    def test_list_characters_filter(self):
+        output, _ = self.capture(
+            dl.print_character_list, CHARACTERS, CHARACTER_MAP, {21}
+        )
+        self.assertIn("Characters (1)", output)
+        self.assertIn("Hatsune Miku", output)
+        self.assertNotIn("Kagamine Rin", output)
+
+    def test_list_units(self):
+        output, _ = self.capture(dl.print_unit_list, CHARACTERS, CHARACTER_MAP)
+        self.assertIn("Units (5)", output)
+        self.assertIn("light_sound", output)
+        self.assertIn("ln", output)
+        self.assertIn("Hinomori Shiho", output)
+
+
+class DryRunTests(CaptureOutputMixin, unittest.TestCase):
+    def test_existing_asset_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "card.webp"
+            self.assertFalse(dl.is_existing_asset(path))
+            path.write_bytes(b"x")
+            self.assertTrue(dl.is_existing_asset(path))
+            path.write_bytes(b"")
+            self.assertFalse(dl.is_existing_asset(path))
+
+    def test_dry_run_reports_without_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "cards"
+            tasks = dl.build_tasks(
+                CARDS,
+                CHARACTER_MAP,
+                out_dir,
+                0,
+                "webp",
+                now_ms=1_000_000_000_000,
+                wanted_rarities={"rarity_4"},
+                wanted_characters={21},
+            )
+            self.assertEqual(len(tasks), 4)
+
+            existing = tasks[0].path
+            existing.parent.mkdir(parents=True, exist_ok=True)
+            existing.write_bytes(b"already here")
+            before = sorted(str(p.relative_to(tmp)) for p in Path(tmp).rglob("*"))
+
+            output, stats = self.capture(dl.print_dry_run, tasks, out_dir)
+            after = sorted(str(p.relative_to(tmp)) for p in Path(tmp).rglob("*"))
+
+            self.assertEqual(before, after)
+            self.assertEqual(stats["downloaded"], 3)
+            self.assertEqual(stats["skipped"], 1)
+            self.assertIn("[NEW]", output)
+            self.assertIn("[EXISTS]", output)
+            self.assertIn("would download", output)
+            self.assertIn("Directories that would be created", output)
 
 
 if __name__ == "__main__":
