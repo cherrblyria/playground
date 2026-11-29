@@ -1,3 +1,82 @@
 # Vibe Coded Stuffs
 
-- `pjskCardsDownloader.py`: Download ALL Project Sekai's 3/4 star and b-day cards from [sekai.best](https://sekai.best).
+Small, standalone Python scripts for working with Project Sekai card assets. Both scripts use only the Python standard library — no `pip install` needed.
+
+## Scripts
+
+### `pjskCardsDownloader.py`
+
+Downloads card artwork from [sekai.best](https://sekai.best) into a folder organized by character:
+
+```
+<OUTPUT_DIR>/<Character>/<Card title>_<variant>.webp
+```
+
+3★ and 4★ cards get both `normal` and `after_training` variants; birthday cards (and a few special cases) get only the available variant. Already downloaded files are skipped, transient HTTP errors are retried, and cards with a future release date are ignored by default (their assets usually 404 until release).
+
+```sh
+python3 pjskCardsDownloader.py [OUTPUT_DIR] [options]
+```
+
+Examples:
+
+```sh
+# Default: 3★/4★/birthday cards into ~/Wallpapers/Project Sekai
+python3 pjskCardsDownloader.py
+
+# Download only 4★ and birthday cards into ./cards
+python3 pjskCardsDownloader.py ./cards -r 4 birthday
+
+# Everything, in PNG, with 8 parallel downloads
+python3 pjskCardsDownloader.py ./cards -r all -p -c 8
+
+# Try a small batch, including unreleased cards
+python3 pjskCardsDownloader.py ./cards --limit 10 --include-spoilers
+```
+
+| Option | Description |
+| --- | --- |
+| `OUTPUT_DIR` | Destination directory (default: `~/Wallpapers/Project Sekai`) |
+| `-c`, `--concurrency N` | Number of parallel downloads (default: 16) |
+| `--limit N` | Stop after N cards; `0` means no limit (default: 0) |
+| `-p`, `--png` | Download PNG instead of WebP (default: WebP) |
+| `-r`, `--rarity RARITY ...` | Rarities to download: `1 2 3 4 birthday all`. Aliases like `3*`, `bday`, and comma-separated values (`3,4`) are accepted (default: `3 4 birthday`) |
+| `--include-spoilers` | Also attempt cards with a future release date (usually 404) |
+
+Re-run the script later to pick up cards whose assets were not uploaded yet.
+
+### `pjskImageBenchmark.py`
+
+Compares PNG and WebP card assets: file size, download time, and bandwidth saved. Both formats are downloaded into memory (nothing is written to disk), and the download order alternates between cards to reduce timing bias.
+
+```sh
+python3 pjskImageBenchmark.py [options]
+```
+
+Examples:
+
+```sh
+python3 pjskImageBenchmark.py                          # 5 pairs, normal variant
+python3 pjskImageBenchmark.py -n 10 --scan-limit 50
+python3 pjskImageBenchmark.py -n 5 --variant after_training
+```
+
+| Option | Description |
+| --- | --- |
+| `-n`, `--count N` | Number of successful PNG/WebP pairs to collect (default: 5) |
+| `--scan-limit N` | Maximum number of unique assets to inspect (default: 30) |
+| `--variant {normal,after_training}` | Card variant to benchmark (default: `normal`) |
+| `--timeout S` | HTTP timeout in seconds (default: 60) |
+
+## Setup
+
+Requires Python 3 and an internet connection. With Nix, you can enter the provided dev shell:
+
+```sh
+nix develop
+```
+
+## Data sources
+
+- Card and character metadata: [sekai-world/sekai-master-db-diff](https://github.com/sekai-world/sekai-master-db-diff)
+- Card images: `storage.sekai.best` (Project Sekai JP assets)
