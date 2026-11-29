@@ -30,6 +30,15 @@ python3 pjskCardsDownloader.py ./cards -r 4 birthday
 # Everything, in PNG, with 8 parallel downloads
 python3 pjskCardsDownloader.py ./cards -r all -p -c 8
 
+# Only Miku and Rin's 4★ cards
+python3 pjskCardsDownloader.py ./cards -r 4 -ch miku rin
+
+# All VIRTUAL SINGER cards, including spoilers
+python3 pjskCardsDownloader.py ./cards -ch piapro --include-spoilers
+
+# Full names with spaces must be quoted as one argument
+python3 pjskCardsDownloader.py ./cards -ch "hinomori shiho"
+
 # Try a small batch, including unreleased cards
 python3 pjskCardsDownloader.py ./cards --limit 10 --include-spoilers
 ```
@@ -41,7 +50,10 @@ python3 pjskCardsDownloader.py ./cards --limit 10 --include-spoilers
 | `--limit N` | Stop after N cards; `0` means no limit (default: 0) |
 | `-p`, `--png` | Download PNG instead of WebP (default: WebP) |
 | `-r`, `--rarity RARITY ...` | Rarities to download: `1 2 3 4 birthday all`. Aliases like `3*`, `bday`, and comma-separated values (`3,4`) are accepted (default: `3 4 birthday`) |
+| `-ch`, `--character CHARACTER ...` | Characters to download: numeric ID, given/surname, full name, unit, or `all`. Comma-separated values and aliases like `ln`, `mmj`, `vbs`, `wxs`, `n25`, `piapro` are accepted (default: `all`) |
 | `--include-spoilers` | Also attempt cards with a future release date (usually 404) |
+
+Characters are selected by exact token; a shared surname such as `hinomori` is rejected with suggestions — use a full name (`"hinomori shiho"`, or `hinomori_shiho`) or an ID (`4`) instead. Japanese names and rubies also work. Unit tokens expand to the unit's members using the live master data.
 
 Re-run the script later to pick up cards whose assets were not uploaded yet.
 

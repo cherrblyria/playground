@@ -3,9 +3,11 @@
 
 Standalone, stdlib-only. Usage:
     python3 pjskCardsDownloader.py [OUTPUT_DIR] [-c N] [--limit N] [-p]
-                                   [-r RARITY ...] [--include-spoilers]
+                                   [-r RARITY ...] [-ch CHARACTER ...]
+                                   [--include-spoilers]
 
 Rarity values: 1 2 3 4 birthday all (default: 3 4 birthday)
+Characters: name, ID, full name, unit, or all (default: all)
 """
 
 import argparse
@@ -42,6 +44,31 @@ ALL_RARITIES = frozenset(RARITY_LABELS)
 DEFAULT_RARITIES = frozenset({"rarity_3", "rarity_4", "rarity_birthday"})
 TRAINABLE_RARITIES = frozenset({"rarity_3", "rarity_4"})
 ALL_RARITY_TOKENS = {"all", "*", "any"}
+
+ALL_CHARACTER_TOKENS = {"all", "*", "any"}
+UNIT_ALIASES = {
+    "light sound": "light_sound",
+    "leo/need": "light_sound",
+    "leo need": "light_sound",
+    "leo": "light_sound",
+    "ln": "light_sound",
+    "idol": "idol",
+    "mmj": "idol",
+    "more more jump": "idol",
+    "street": "street",
+    "vbs": "street",
+    "vivid bad squad": "street",
+    "theme park": "theme_park",
+    "wxs": "theme_park",
+    "wonderlands showtime": "theme_park",
+    "school refusal": "school_refusal",
+    "n25": "school_refusal",
+    "nightcord": "school_refusal",
+    "piapro": "piapro",
+    "virtual singer": "piapro",
+    "vs": "piapro",
+    "vocaloid": "piapro",
+}
 
 
 def _rarity_aliases():
@@ -107,6 +134,97 @@ def format_rarities(rarities):
     return ", ".join(
         RARITY_LABELS[key] for key in RARITY_LABELS if key in rarities
     )
+
+
+def _normalize_character_token(token):
+    key = token.lower().strip()
+    key = re.sub(r"[-_]+", " ", key)
+    return re.sub(r"\s+", " ", key)
+
+
+def build_character_index(characters):
+    """Build name -> ID aliases and unit -> IDs membership from master data."""
+    aliases = {}
+    units = {}
+
+    def add(token, char_id):
+        key = _normalize_character_token(token)
+        if key:
+            aliases.setdefault(key, set()).add(char_id)
+
+    for character in characters:
+        char_id = character["id"]
+        units.setdefault(character.get("unit"), set()).add(char_id)
+        add(str(char_id), char_id)
+
+        first = (character.get("firstNameEnglish") or "").strip()
+        given = (character.get("givenNameEnglish") or "").strip()
+        add(given, char_id)
+        add(first, char_id)
+        if first and given:
+            add(f"{first} {given}", char_id)
+            add(f"{given} {first}", char_id)
+        add(re.sub(r"^\d+", "", (character.get("modelName") or "").strip()), char_id)
+        for field in ("firstName", "givenName", "firstNameRuby", "givenNameRuby"):
+            add(character.get(field) or "", char_id)
+    return aliases, units
+
+
+def parse_characters(values, characters, character_map=None):
+    """Normalize CLI tokens (IDs, names, full names, units, 'all') to character IDs.
+
+    Tokens are separated by commas; whitespace inside one token is part of a
+    name, so a full name must arrive as a single CLI argument (quote it in a
+    shell).
+    """
+    if character_map is None:
+        character_map = build_character_map(characters)
+    aliases, units = build_character_index(characters)
+    wanted = set()
+    for value in values:
+        for raw in value.split(","):
+            key = _normalize_character_token(raw)
+            if not key:
+                continue
+            if key in ALL_CHARACTER_TOKENS:
+                return set(character_map)
+            unit = UNIT_ALIASES.get(key)
+            if unit is not None:
+                members = units.get(unit)
+                if not members:
+                    raise ValueError(
+                        f"unit {raw!r} has no characters in the master data"
+                    )
+                wanted.update(members)
+                continue
+            matches = aliases.get(key)
+            if not matches:
+                raise ValueError(f"unknown character {raw!r}")
+            if len(matches) > 1:
+                candidates = ", ".join(
+                    f"{character_map[char_id]} ({char_id})"
+                    for char_id in sorted(matches)
+                    if char_id in character_map
+                )
+                raise ValueError(
+                    f"ambiguous character {raw!r}: {candidates}; "
+                    "use a full name or numeric ID"
+                )
+            wanted.update(matches)
+    if not wanted:
+        raise ValueError("no character specified")
+    return wanted
+
+
+def format_characters(wanted, character_map):
+    if set(character_map).issubset(wanted):
+        return "all"
+    names = [
+        name
+        for char_id, name in sorted(character_map.items())
+        if char_id in wanted
+    ]
+    return ", ".join(names) if names else "none"
 
 
 class FetchError(Exception):
@@ -289,6 +407,7 @@ def build_tasks(
     include_spoilers=False,
     now_ms=None,
     wanted_rarities=None,
+    wanted_characters=None,
 ):
     tasks = []
     seen_prefixes = {}
@@ -303,12 +422,14 @@ def build_tasks(
         rarity = card.get("cardRarityType")
         if rarity not in wanted_rarities:
             continue
+        char_id = card.get("characterId")
+        if wanted_characters is not None and char_id not in wanted_characters:
+            continue
         if not include_spoilers and is_spoiler(card, now_ms):
             continue
         if limit and count >= limit:
             break
         count += 1
-        char_id = card.get("characterId")
         character_name = character_map.get(char_id, f"Unknown_{char_id}")
         raw_prefix = (card.get("prefix") or "").strip()
         card_title = (
@@ -409,6 +530,15 @@ def main():
         "(default: 3 4 birthday)",
     )
     parser.add_argument(
+        "-ch",
+        "--character",
+        nargs="+",
+        default=["all"],
+        metavar="CHARACTER",
+        help="characters to download: name, ID, full name, unit, or all "
+        "(default: all); e.g. -ch miku rin piapro",
+    )
+    parser.add_argument(
         "--include-spoilers",
         action="store_true",
         help="also try cards with a future release date (usually 404)",
@@ -434,6 +564,12 @@ def main():
 
         extension = "png" if args.png else "webp"
         character_map = build_character_map(characters)
+        try:
+            wanted_characters = parse_characters(
+                args.character, characters, character_map
+            )
+        except ValueError as e:
+            parser.error(f"invalid --character: {e}")
         now_ms = int(time.time() * 1000)
         tasks = build_tasks(
             cards,
@@ -444,26 +580,27 @@ def main():
             include_spoilers=args.include_spoilers,
             now_ms=now_ms,
             wanted_rarities=wanted_rarities,
+            wanted_characters=wanted_characters,
         )
 
-        excluded = sum(
-            1 for c in cards if c["cardRarityType"] not in wanted_rarities
-        )
+        selected_cards = [
+            c
+            for c in cards
+            if c["cardRarityType"] in wanted_rarities
+            and c.get("characterId") in wanted_characters
+        ]
+        excluded = len(cards) - len(selected_cards)
         spoilers = (
             0
             if args.include_spoilers
-            else sum(
-                1
-                for c in cards
-                if c["cardRarityType"] in wanted_rarities
-                and is_spoiler(c, now_ms)
-            )
+            else sum(1 for c in selected_cards if is_spoiler(c, now_ms))
         )
-        downloadable = len(cards) - excluded - spoilers
+        downloadable = len(selected_cards) - spoilers
         log(
-            f"Total cards: {len(cards)}, selected: {format_rarities(wanted_rarities)}, "
-            f"other rarities: {excluded}, future-release skipped: {spoilers}, "
-            f"downloadable: {downloadable}\n"
+            f"Total cards: {len(cards)}, rarities: {format_rarities(wanted_rarities)}, "
+            f"characters: {format_characters(wanted_characters, character_map)}, "
+            f"excluded by rarity/character: {excluded}, "
+            f"future-release skipped: {spoilers}, downloadable: {downloadable}\n"
         )
 
         for directory in {task.path.parent for task in tasks}:
