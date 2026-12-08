@@ -3,11 +3,18 @@
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
 import pjskCardsDownloader as dl
+
+try:
+    from PIL import Image
+    HAS_PILLOW = True
+except ImportError:
+    HAS_PILLOW = False
 
 
 CHARACTERS = [
@@ -265,6 +272,167 @@ class DryRunTests(CaptureOutputMixin, unittest.TestCase):
             self.assertIn("[EXISTS]", output)
             self.assertIn("would download", output)
             self.assertIn("Directories that would be created", output)
+
+
+def image_bytes(color, mode="RGB", size=(16, 16)):
+    buffer = io.BytesIO()
+    Image.new(mode, size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class ThemePathTests(unittest.TestCase):
+    def test_theme_link_path(self):
+        link = dl.theme_link_path(
+            Path("/wallpapers"),
+            dl.THEME_DARK,
+            "Project Sekai",
+            Path("Miku") / "card.webp",
+        )
+        self.assertEqual(
+            link, Path("/wallpapers/Dark/Project Sekai/Miku/card.webp")
+        )
+
+    def test_relative_symlink_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            target = tmp / "Project Sekai" / "Miku" / "card.webp"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"x")
+            link = tmp / "Dark" / "Project Sekai" / "Miku" / "card.webp"
+
+            relative = dl._relative_symlink_target(link, target)
+
+            self.assertFalse(relative.is_absolute())
+            self.assertEqual((link.parent / relative).resolve(), target.resolve())
+
+    def test_ensure_theme_links_creates_relative_links_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out_dir = tmp / "Project Sekai"
+            real = out_dir / "Miku" / "card.webp"
+            real.parent.mkdir(parents=True)
+            real.write_bytes(b"x")
+
+            created, kept, conflicts = dl.ensure_theme_links(
+                real, out_dir, {dl.THEME_DARK}
+            )
+            link = tmp / "Dark" / "Project Sekai" / "Miku" / "card.webp"
+
+            self.assertEqual((created, kept, conflicts), (1, 0, 0))
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(), real.resolve())
+            self.assertFalse(os.readlink(link).startswith("/"))
+
+            created, kept, conflicts = dl.ensure_theme_links(
+                real, out_dir, {dl.THEME_DARK}
+            )
+            self.assertEqual((created, kept, conflicts), (0, 1, 0))
+
+    def test_ensure_theme_links_creates_both_for_borderline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out_dir = tmp / "Project Sekai"
+            real = out_dir / "Miku" / "card.webp"
+            real.parent.mkdir(parents=True)
+            real.write_bytes(b"x")
+
+            created, kept, conflicts = dl.ensure_theme_links(
+                real, out_dir, set(dl.THEME_ORDER)
+            )
+
+            self.assertEqual((created, kept, conflicts), (2, 0, 0))
+            for theme in dl.THEME_ORDER:
+                link = tmp / theme / "Project Sekai" / "Miku" / "card.webp"
+                self.assertEqual(link.resolve(), real.resolve())
+
+    def test_ensure_theme_symlink_does_not_overwrite_regular_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            target = tmp / "Project Sekai" / "Miku" / "card.webp"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"real")
+            link = tmp / "Dark" / "Project Sekai" / "Miku" / "card.webp"
+            link.parent.mkdir(parents=True)
+            link.write_bytes(b"user data")
+
+            status = dl.ensure_theme_symlink(link, target)
+
+            self.assertEqual(status, "conflict")
+            self.assertFalse(link.is_symlink())
+            self.assertEqual(link.read_bytes(), b"user data")
+
+
+@unittest.skipUnless(HAS_PILLOW, "Pillow is required for theme classification")
+class ThemeClassificationTests(unittest.TestCase):
+    def classify(self, color, mode="RGB"):
+        return dl.classify_themes(image_bytes(color, mode=mode))
+
+    def test_black_is_dark(self):
+        self.assertEqual(self.classify((0, 0, 0)), {dl.THEME_DARK})
+
+    def test_white_is_light(self):
+        self.assertEqual(self.classify((255, 255, 255)), {dl.THEME_LIGHT})
+
+    def test_mid_gray_is_borderline(self):
+        self.assertEqual(self.classify((128, 128, 128)), set(dl.THEME_ORDER))
+
+    def test_transparent_image_is_borderline(self):
+        self.assertEqual(
+            self.classify((0, 0, 0, 0), mode="RGBA"), set(dl.THEME_ORDER)
+        )
+
+
+@unittest.skipUnless(HAS_PILLOW, "Pillow is required for theme classification")
+class ThemeProcessTests(unittest.TestCase):
+    def test_existing_file_gets_theme_links_without_client(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out_dir = tmp / "Project Sekai"
+            real = out_dir / "Miku" / "card.png"
+            real.parent.mkdir(parents=True)
+            real.write_bytes(image_bytes((0, 0, 0)))
+            task = dl.Task(
+                path=real,
+                assetbundle_name="res001_no001",
+                variant="normal",
+                extension="png",
+            )
+
+            status, created, kept, conflicts = dl.process_task(task, None, out_dir, tmp)
+
+            self.assertEqual((status, created, kept, conflicts), ("skipped", 1, 0, 0))
+            link = tmp / "Dark" / "Project Sekai" / "Miku" / "card.png"
+            self.assertEqual(link.resolve(), real.resolve())
+            self.assertTrue(real.exists())
+            self.assertFalse(real.is_symlink())
+
+
+@unittest.skipUnless(HAS_PILLOW, "Pillow is required for theme classification")
+class ThemeDryRunTests(CaptureOutputMixin, unittest.TestCase):
+    def test_dry_run_reports_theme_without_creating_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            out_dir = tmp / "Project Sekai"
+            tasks = dl.build_tasks(
+                CARDS,
+                CHARACTER_MAP,
+                out_dir,
+                0,
+                "png",
+                now_ms=1_000_000_000_000,
+                wanted_rarities={"rarity_4"},
+                wanted_characters={21},
+            )
+            target = tasks[0]
+            target.path.parent.mkdir(parents=True)
+            target.path.write_bytes(image_bytes((0, 0, 0)))
+
+            output, _ = self.capture(dl.print_dry_run, tasks, out_dir, theme_base=tmp)
+
+            self.assertIn("theme: Dark", output)
+            self.assertIn("after download", output)
+            self.assertFalse((tmp / "Dark").exists())
+            self.assertFalse((tmp / "Light").exists())
 
 
 if __name__ == "__main__":

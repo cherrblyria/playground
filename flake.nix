@@ -12,7 +12,7 @@
         let pkgs = nixpkgs.legacyPackages.${system};
         in {
           default = pkgs.mkShell {
-            packages = [ pkgs.python3 ];
+            packages = [ pkgs.python3 pkgs.python3Packages.pillow ];
           };
         });
     };

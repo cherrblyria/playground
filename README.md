@@ -45,6 +45,9 @@ python3 pjskCardsDownloader.py ./cards --limit 10 --include-spoilers
 # Preview a filtered run without downloading anything
 python3 pjskCardsDownloader.py ./cards -r 4 -ch ln --dry-run
 
+# Keep wallpapers in place, add Dark/Light symlinks for wallpaper pickers
+python3 pjskCardsDownloader.py --split-by-theme
+
 # Discover characters, IDs, aliases and units
 python3 pjskCardsDownloader.py --list-characters
 python3 pjskCardsDownloader.py --list-characters miku piapro
@@ -61,12 +64,36 @@ python3 pjskCardsDownloader.py --list-units
 | `-ch`, `--character CHARACTER ...` | Characters to download: numeric ID, given/surname, full name, unit, or `all`. Comma-separated values and aliases like `ln`, `mmj`, `vbs`, `wxs`, `n25`, `piapro` are accepted (default: `all`) |
 | `--include-spoilers` | Also attempt cards with a future release date (usually 404) |
 | `--dry-run` | Show the tasks a run would perform; no files or directories are created |
+| `--split-by-theme` | Add `Dark/` and `Light/` symlinks next to the output directory based on image luminance (off by default; needs Pillow) |
 | `--list-characters [CHARACTER ...]` | Print character IDs, names, units and aliases; accepts the same filters as `-ch` |
 | `--list-units` | Print unit keys, CLI aliases and current members |
 
 Characters are selected by exact token; a shared surname such as `hinomori` is rejected with suggestions — use a full name (`"hinomori shiho"`, or `hinomori_shiho`) or an ID (`4`) instead. Japanese names and rubies also work. Unit tokens expand to the unit's members using the live master data.
 
 `--dry-run`, `--list-characters` and `--list-units` still fetch card/character metadata, but they never download images or write to the output directory. Use them to verify a filter before running a real download.
+
+### Theme symlinks
+
+`--split-by-theme` is off by default. When enabled, real card files stay in the output directory exactly as before, and the script adds relative symlinks next to it:
+
+```
+~/Wallpapers/
+  Project Sekai/            # real files, unchanged
+    Hatsune Miku/
+      card_normal.webp
+  Dark/
+    Project Sekai/
+      Hatsune Miku/
+        card_normal.webp -> ../../../Project Sekai/Hatsune Miku/card_normal.webp
+  Light/
+    Project Sekai/
+      Hatsune Miku/
+        card_normal.webp -> ../../../Project Sekai/Hatsune Miku/card_normal.webp
+```
+
+The theme is decided by average luminance: clearly dark images go to `Dark/`, clearly light images to `Light/`, and borderline images are linked in **both** folders. Images that already exist are classified from the local file, so enabling the feature later does not re-download anything. `--dry-run --split-by-theme` reports the theme of existing files without creating symlinks.
+
+Pillow is only required for this opt-in feature; normal downloads still use the standard library. The dev shell includes it (`nix develop`), or install it with `python3 -m pip install --user pillow`.
 
 Re-run the script later to pick up cards whose assets were not uploaded yet.
 

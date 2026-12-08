@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Download Project Sekai card images (normal + after-training) to a local folder.
 
-Standalone, stdlib-only. Usage:
+Standalone, stdlib-only by default. Usage:
     python3 pjskCardsDownloader.py [OUTPUT_DIR] [-c N] [--limit N] [-p]
                                    [-r RARITY ...] [-ch CHARACTER ...]
                                    [--include-spoilers] [--dry-run]
+                                   [--split-by-theme]
                                    [--list-characters [CHARACTER ...]]
                                    [--list-units]
 
@@ -12,12 +13,17 @@ Rarity values: 1 2 3 4 birthday all (default: 3 4 birthday)
 Characters: name, ID, full name, unit, or all (default: all)
 `--dry-run` previews tasks without writing files. `--list-characters` and
 `--list-units` print discovery tables and exit without downloading.
+`--split-by-theme` keeps the real files where they are and adds symlinks under
+`Dark/<folder>` and `Light/<folder>` based on image luminance; borderline
+images are linked from both. This option needs Pillow.
 """
 
 import argparse
 import email.utils
 import http.client
+import io
 import json
+import os
 import random
 import re
 import sys
@@ -92,6 +98,15 @@ def _rarity_aliases():
 
 
 RARITY_ALIASES = _rarity_aliases()
+
+# Wallpaper theme split. Luminance uses ITU-R BT.709 coefficients; images
+# between the two thresholds are considered borderline and linked in both.
+THEME_DARK = "Dark"
+THEME_LIGHT = "Light"
+THEME_ORDER = (THEME_DARK, THEME_LIGHT)
+DARK_MAX_LUMINANCE = 84.0
+LIGHT_MIN_LUMINANCE = 170.0
+THEME_SAMPLE_SIZE = 64
 
 ONLY_AFTER_TRAINING_ASSETS = {
     "res001_no054",
@@ -296,7 +311,153 @@ def is_existing_asset(path):
         return False
 
 
-def print_dry_run(tasks, out_dir):
+def _rgba_stats(image):
+    """Mean RGB and alpha range of an RGBA image."""
+    data = image.tobytes()
+    total = [0, 0, 0]
+    lowest, highest = 255, 0
+    for i in range(0, len(data), 4):
+        total[0] += data[i]
+        total[1] += data[i + 1]
+        total[2] += data[i + 2]
+        alpha = data[i + 3]
+        if alpha < lowest:
+            lowest = alpha
+        if alpha > highest:
+            highest = alpha
+    count = max(1, len(data) // 4)
+    return tuple(channel / count for channel in total), lowest, highest
+
+
+def _luminance(rgb):
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+
+def _themes_for_pillow_image(img):
+    """Classify a Pillow image as {"Dark"} and/or {"Light"}."""
+    from PIL import Image
+
+    img = img.convert("RGBA")
+    img.thumbnail((THEME_SAMPLE_SIZE, THEME_SAMPLE_SIZE))
+    mean_rgb, low_alpha, high_alpha = _rgba_stats(img)
+
+    if low_alpha == high_alpha == 255:
+        # Opaque image: its own luminance decides outright.
+        luminance = _luminance(mean_rgb)
+        if luminance <= DARK_MAX_LUMINANCE:
+            return {THEME_DARK}
+        if luminance >= LIGHT_MIN_LUMINANCE:
+            return {THEME_LIGHT}
+        return set(THEME_ORDER)
+
+    # Transparent images are judged against black and white wallpaper.
+    on_black = Image.new("RGBA", img.size, (0, 0, 0, 255))
+    on_black.alpha_composite(img)
+    on_white = Image.new("RGBA", img.size, (255, 255, 255, 255))
+    on_white.alpha_composite(img)
+    dark_luminance = _luminance(_rgba_stats(on_black)[0])
+    light_luminance = _luminance(_rgba_stats(on_white)[0])
+
+    dark_ok = dark_luminance <= DARK_MAX_LUMINANCE
+    light_ok = light_luminance >= LIGHT_MIN_LUMINANCE
+    if dark_ok and light_ok:
+        return set(THEME_ORDER)
+    if dark_ok:
+        return {THEME_DARK}
+    if light_ok:
+        return {THEME_LIGHT}
+    # Neither background is a clear fit: treat it as borderline.
+    return set(THEME_ORDER)
+
+
+def classify_themes(data):
+    """Classify image bytes as {"Dark"}, {"Light"} or both (borderline)."""
+    from PIL import Image  # optional dependency, only needed for this feature
+
+    with Image.open(io.BytesIO(data)) as img:
+        return _themes_for_pillow_image(img)
+
+
+def classify_themes_from_path(path):
+    """Classify an existing local image file."""
+    return classify_themes(path.read_bytes())
+
+
+def theme_link_path(theme_base, theme, output_name, relative_path):
+    """Where a theme symlink lives for one real asset."""
+    return theme_base / theme / output_name / relative_path
+
+
+def _relative_symlink_target(link, target):
+    """Relative path that points from a symlink's directory to its target."""
+    try:
+        return target.resolve().relative_to(link.parent.resolve())
+    except ValueError:
+        return Path(os.path.relpath(target.resolve(), link.parent.resolve()))
+
+
+def ensure_theme_symlink(link, target):
+    """Create a relative symlink, leaving a correct one untouched.
+
+    Returns "created", "linked" (already correct) or "conflict".
+    """
+    if link.is_symlink():
+        try:
+            if link.resolve() == target.resolve():
+                return "linked"
+        except OSError:
+            pass
+        log(f"[WARN] {link} already exists and does not point to {target}")
+        return "conflict"
+    if link.exists():
+        log(f"[WARN] {link} already exists as a regular file; not linking")
+        return "conflict"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(_relative_symlink_target(link, target))
+    return "created"
+
+
+def ensure_theme_links(path, output_dir, themes, theme_base=None):
+    """Create the requested theme symlinks for one real asset.
+
+    Returns (created, linked, conflicts) counts.
+    """
+    if theme_base is None:
+        theme_base = output_dir.resolve().parent
+    output_name = output_dir.resolve().name
+    try:
+        relative_path = path.resolve().relative_to(output_dir.resolve())
+    except ValueError:
+        relative_path = Path(path.name)
+    created = linked = conflicts = 0
+    for theme in themes:
+        link = theme_link_path(theme_base, theme, output_name, relative_path)
+        status = ensure_theme_symlink(link, path)
+        if status == "created":
+            created += 1
+        elif status == "linked":
+            linked += 1
+        else:
+            conflicts += 1
+    return created, linked, conflicts
+
+
+def require_pillow(parser):
+    """Exit with a helpful message when the theme feature needs Pillow."""
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        parser.error(
+            "--split-by-theme needs Pillow. Install it (e.g. `nix develop`, "
+            "or `python3 -m pip install --user pillow`) and re-run."
+        )
+
+
+def _theme_label(themes):
+    return "+".join(theme for theme in THEME_ORDER if theme in themes) or "?"
+
+
+def print_dry_run(tasks, out_dir, theme_base=None):
     """Print the planned task list without creating files or directories."""
     statuses = [(task, is_existing_asset(task.path)) for task in tasks]
     new_tasks = [task for task, exists in statuses if not exists]
@@ -313,13 +474,28 @@ def print_dry_run(tasks, out_dir):
         return Counter()
 
     log("")
+    planned_links = Counter()
     for task, exists in statuses:
         try:
             shown = task.path.relative_to(out_dir)
         except ValueError:
             shown = task.path
         status = "EXISTS" if exists else "NEW"
-        log(f"  [{status}] {shown}")
+        detail = ""
+        if theme_base is not None:
+            if exists:
+                try:
+                    themes = classify_themes_from_path(task.path)
+                except Exception as e:
+                    themes = set()
+                    detail = f" (theme unavailable: {e})"
+                if themes:
+                    detail = f" (theme: {_theme_label(themes)})"
+                    for theme in themes:
+                        planned_links[theme] += 1
+            else:
+                detail = " (theme: after download)"
+        log(f"  [{status}] {shown}{detail}")
 
     new_dirs = {
         task.path.parent for task in new_tasks if not task.path.parent.exists()
@@ -338,6 +514,18 @@ def print_dry_run(tasks, out_dir):
             f"{variant}: {count}" for variant, count in sorted(by_variant.items())
         )
     )
+    if theme_base is not None:
+        if planned_links:
+            log(
+                "Theme symlinks for existing files: "
+                + ", ".join(
+                    f"{theme}: {planned_links[theme]}"
+                    for theme in THEME_ORDER
+                    if planned_links[theme]
+                )
+            )
+        else:
+            log("Theme symlinks for existing files: none yet")
     log("")
     return Counter(
         {"downloaded": len(new_tasks), "skipped": len(existing_tasks)}
@@ -579,10 +767,23 @@ def build_tasks(
     return tasks
 
 
-def process_task(task, client):
+def process_task(task, client, output_dir=None, theme_base=None):
+    """Process one task and return (status, links_created, links_kept, conflicts)."""
     path = task.path
     if is_existing_asset(path):
-        return "skipped"
+        if theme_base is None:
+            return ("skipped", 0, 0, 0)
+        try:
+            themes = classify_themes_from_path(path)
+        except Exception as e:
+            log(f"[WARN] {path}: cannot classify theme: {e}")
+            return ("skipped", 0, 0, 0)
+        created, linked, conflicts = ensure_theme_links(
+            path, output_dir, themes, theme_base
+        )
+        if created:
+            log(f"[LINK] {_theme_label(themes)}: {path}")
+        return ("skipped", created, linked, conflicts)
 
     url = (
         f"{ASSET_BASE}/character/member/{task.assetbundle_name}/"
@@ -592,10 +793,10 @@ def process_task(task, client):
         data = fetch(client, url)
     except Exception as e:
         log(f"[ERROR] {path}: {e}")
-        return "errors"
+        return ("errors", 0, 0, 0)
     if data is None:
         log(f"[WARN] {path} - 404 (asset not on server yet), re-run later")
-        return "warnings"
+        return ("warnings", 0, 0, 0)
 
     temp = path.with_name(path.name + ".part")
     try:
@@ -607,9 +808,22 @@ def process_task(task, client):
         except OSError:
             pass
         log(f"[ERROR] {path}: {e}")
-        return "errors"
+        return ("errors", 0, 0, 0)
     log(f"[DOWNLOAD] {path}")
-    return "downloaded"
+
+    created = linked = conflicts = 0
+    if theme_base is not None:
+        try:
+            themes = classify_themes(data)
+        except Exception as e:
+            log(f"[WARN] {path}: downloaded but cannot classify theme: {e}")
+        else:
+            created, linked, conflicts = ensure_theme_links(
+                path, output_dir, themes, theme_base
+            )
+            if created:
+                log(f"[LINK] {_theme_label(themes)}: {path}")
+    return ("downloaded", created, linked, conflicts)
 
 
 def main():
@@ -666,6 +880,12 @@ def main():
         help="show what would be downloaded without creating files or directories",
     )
     parser.add_argument(
+        "--split-by-theme",
+        action="store_true",
+        help="keep real files in place and add Dark/Light symlinks next to the "
+        "output directory (requires Pillow); borderline images are linked in both",
+    )
+    parser.add_argument(
         "--list-characters",
         nargs="*",
         metavar="CHARACTER",
@@ -685,6 +905,15 @@ def main():
         wanted_rarities = parse_rarities(args.rarity)
     except ValueError as e:
         parser.error(f"invalid --rarity: {e}")
+
+    theme_base = None
+    if args.split_by_theme:
+        require_pillow(parser)
+        theme_base = args.output_dir.resolve().parent
+        log(
+            f"Split by theme enabled: symlinks under "
+            f"{theme_base / THEME_DARK} and {theme_base / THEME_LIGHT}"
+        )
 
     log("Fetching data from sekai master DB...")
     client = HttpClient()
@@ -767,7 +996,7 @@ def main():
         )
 
         if args.dry_run:
-            print_dry_run(tasks, args.output_dir)
+            print_dry_run(tasks, args.output_dir, theme_base=theme_base)
             return
 
         for directory in {task.path.parent for task in tasks}:
@@ -775,9 +1004,16 @@ def main():
 
         stats = Counter()
         with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
-            futures = [pool.submit(process_task, task, client) for task in tasks]
+            futures = [
+                pool.submit(process_task, task, client, args.output_dir, theme_base)
+                for task in tasks
+            ]
             for future in as_completed(futures):
-                stats[future.result()] += 1
+                status, links_created, links_kept, conflicts = future.result()
+                stats[status] += 1
+                stats["links_created"] += links_created
+                stats["links_kept"] += links_kept
+                stats["link_conflicts"] += conflicts
     except Exception as e:
         print(f"Failed: {e}", file=sys.stderr)
         sys.exit(1)
@@ -788,6 +1024,12 @@ def main():
         f"\nDone. {stats['downloaded']} downloaded, {stats['skipped']} skipped, "
         f"{stats['warnings']} missing, {stats['errors']} errors."
     )
+    if args.split_by_theme:
+        log(
+            f"Theme links: {stats['links_created']} created, "
+            f"{stats['links_kept']} already present, "
+            f"{stats['link_conflicts']} conflicts."
+        )
     if stats["warnings"]:
         log(
             "Tip: 404s usually mean the asset isn't uploaded yet (common for new cards). "
